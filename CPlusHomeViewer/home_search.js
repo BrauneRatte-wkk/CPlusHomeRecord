@@ -530,7 +530,10 @@
       groups.get(r.group).push(r);
     }
     const oldestFirst = (a, b) => (CPlusHomeParse.newer(a, b) ? 1 : CPlusHomeParse.newer(b, a) ? -1 : 0);
-    const ordered = [...groups.values()].map(recs => recs.slice().sort(oldestFirst)).sort((a, b) => oldestFirst(a[0], b[0]));
+    // A dropped bag's family first (olderRecords): a record that tells the bag left is an older record of its box, and
+    // deleted before the bag's own, the bag would come back.
+    const ordered = [...groups.values()].map(recs => recs.slice().sort(oldestFirst))
+      .sort((a, b) => (!!b[0].family - !!a[0].family) || oldestFirst(a[0], b[0]));
     const namesOf = gs => new Set(gs.flatMap(g => g.map(r => r.name)));
     const free = gs => {
       if (!gs.length || !check(namesOf(gs))) return gs;
@@ -651,7 +654,7 @@
   const PAIR_ONLY = "全部を見るでは消せません。上の「組」で組を選ぶと消せます";
   const GAME_CLEAR = "ゲーム内でも、この家を登録した各キャラクターで、家の記録アイコンを右クリック →『家を消す』をしてください。";
   // The records of the boxes standing on the floor that atTop takes, as the records are now: every record of each of
-  // them, the older ones too, and every record of each box shown inside one. The pair's records only, put together as
+  // them, the older ones too, and every record of each box shown inside one or dropped inside one ( droppedInside ). The pair's records only, put together as
   // rebuild puts them for the pair, so the boxes are the ones the page shows. { names: sorted, tops: how many boxes }.
   // ownHouse ( a house's number, or null ): besides, every record of the pair whose own house ( houseOf ) is that one -
   // a bag's older record from before it was taken to another house, which would otherwise teach the table the house's
@@ -662,13 +665,30 @@
   function pairReading(pair) {
     const world = worldFor(false);
     const records = readableRecords().filter(rec => pairOfBox(rec.parsed.box) === pair);
-    return { records, reading: CPlusHomeParse.combine(records, world), keyOf: rec => CPlusHomeParse.recordKey(world(rec), rec) };
+    return { records, reading: CPlusHomeParse.combine(records, world), keyOf: rec => CPlusHomeParse.recordKey(world(rec), rec), world };
+  }
+  // The boxes the reading dropped (a bag taken out, CPlusHomeParse droppedKeys) that stand in one of the boxes of inside: their
+  // keys. Followed by the dropped records' parents, through other dropped boxes as well. Without them, deleting the box
+  // would leave the bag's records standing on their own, and the bag would come back as a box on the floor.
+  function droppedInside(records, reading, keyOf, world, inside) {
+    const names = new Set(reading.dropped);
+    const parentOf = new Map(records.filter(rec => names.has(rec.name))
+      .map(rec => [keyOf(rec), CPlusHomeParse.boxKey(world(rec), rec.parsed.box.parent)]));
+    const found = new Set();
+    for (const key of parentOf.keys()) {
+      const seen = new Set([key]);
+      let up = parentOf.get(key);
+      while (parentOf.has(up) && !seen.has(up)) { seen.add(up); up = parentOf.get(up); }
+      if (inside.has(up)) found.add(key);
+    }
+    return found;
   }
   // pair: whose records ( the pair looked at, or another of its shard - see sameShardPairs ).
   function recordsOfTops(atTop, ownHouse = null, pair = state.pair) {
-    const { records, reading, keyOf } = pairReading(pair);
+    const { records, reading, keyOf, world } = pairReading(pair);
     const shown = reading.boxes;
     const inside = new Set(shown.filter(b => atTop(b.top)).map(b => b.key));
+    for (const key of droppedInside(records, reading, keyOf, world, inside)) inside.add(key);
     const elsewhere = new Map(shown.filter(b => !atTop(b.top)).map(b => [b.key, b]));
     const usedElsewhere = new Set([...elsewhere.values()].map(b => b.file));
     for (const rec of records) if (elsewhere.has(keyOf(rec)) && elsewhere.get(keyOf(rec)).book) usedElsewhere.add(rec.name);
@@ -1519,6 +1539,13 @@
     return { text: head + shown };
   }
 
+  // The button that copies the game's line for it (copyGuide): on a card, and on a row of 未記録一覧's first table.
+  function guideButton(it) {
+    const guide = el("button", "guide", "ゲームで案内");
+    guide.title = "ゲームの『家検索』に貼り付ける文字をコピーします";
+    guide.addEventListener("click", e => { e.stopPropagation(); copyGuide(it); });
+    return guide;
+  }
   // Copies the line; when that cannot be done, shows it where it can be selected and copied by hand.
   async function copyGuide(it) {
     const line = guideLine(it);
@@ -1742,7 +1769,43 @@
   // look like an older one of it. It can be tidied once it is assigned. A record
   // with no number at all belongs to the pair chosen for such records in 名前の設定, and is grouped with it;
   // until one is chosen it is unassigned, as above.
+  // A bag known to have left its box (CPlusHomeParse droppedKeys) is not shown from any of its records, so the one it would
+  // be shown from is a candidate too - when both readings tidyChecker makes drop it: the pair's and 全部を見る's. Dropped in
+  // one alone, deleting it changes the other. Such a record and its box's other records carry family: the key of the
+  // outermost dropped box they stand in, by the dropped records' parents - and that is their group, so that a bag and the
+  // bags dropped in it go together, ahead of the other groups (tidySplit).
+  // answers: per reading, each dropped record's answers (CPlusHomeParse.combine's droppedBy) with every record of its box in
+  // that reading - an answer is held back from the candidates unless all of those go too (olderRecords).
+  function droppedFamilies() {
+    const readable = readableRecords();
+    const pairWorld = worldFor(false);
+    const readings = [pairWorld, worldFor(true)].map(world => {
+      const reading = CPlusHomeParse.combine(readable, world);
+      const boxOf = new Map();
+      const recordsOf = new Map();
+      for (const rec of readable) {
+        const key = CPlusHomeParse.recordKey(world(rec), rec);
+        boxOf.set(rec.name, key);
+        recordsOf.set(key, (recordsOf.get(key) || []).concat(rec.name));
+      }
+      return { dropped: reading.dropped, answers: reading.dropped.map(name => ({ by: reading.droppedBy.get(name), box: recordsOf.get(boxOf.get(name)) })) };
+    });
+    const inPair = new Set(readings[0].dropped);
+    const inAll = new Set(readings[1].dropped);
+    const keyOf = rec => CPlusHomeParse.recordKey(pairWorld(rec), rec);
+    const parentOf = new Map(readable.filter(rec => inPair.has(rec.name))
+      .map(rec => [keyOf(rec), CPlusHomeParse.boxKey(pairWorld(rec), rec.parsed.box.parent)]));
+    const familyOf = new Map();
+    for (const key of parentOf.keys()) {
+      const seen = new Set([key]);
+      let root = key;
+      while (parentOf.has(parentOf.get(root)) && !seen.has(parentOf.get(root))) { root = parentOf.get(root); seen.add(root); }
+      familyOf.set(key, root);
+    }
+    return { names: new Set([...inPair].filter(name => inAll.has(name))), familyOf, answers: readings[0].answers.concat(readings[1].answers) };
+  }
   function olderRecords(now) {
+    const dropped = droppedFamilies();
     const byBox = new Map();
     for (const [name, f] of files) {
       if (f.parsed.status !== "ok") continue;
@@ -1756,14 +1819,27 @@
       byBox.get(key).push({ name, mtime: f.mtime, size: f.size, closed: f.parsed.box.closed, parsed: f.parsed, group: key });
     }
     const older = [];
-    for (const recs of byBox.values()) {
-      if (recs.length < 2) continue;
+    for (const [key, recs] of byBox) {
       recs.sort((a, b) => (a.closed < b.closed ? 1 : a.closed > b.closed ? -1 : 0) ||
         (b.mtime - a.mtime) || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
-      const kept = CPlusHomeParse.chosenOf(recs);
-      for (const r of recs) if (r !== kept && now - r.mtime >= WRITING_MS) older.push(r);
+      const shown = CPlusHomeParse.chosenOf(recs);
+      const gone = dropped.names.has(shown.name);
+      if (recs.length < 2 && !gone) continue;
+      const family = gone ? dropped.familyOf.get(key) : null;
+      for (const r of recs) if ((gone || r !== shown) && now - r.mtime >= WRITING_MS) older.push(family ? Object.assign(r, { family, group: family }) : r);
     }
-    return older;
+    // A record that answers a dropped bag (it tells the bag left) is not offered unless every record of the bag is: deleted
+    // alone, the bag would come back (the bag dropped in one reading only, its record written in the last minute, or its
+    // number not assigned). Again until nothing more is held back: an answer can be a record of another dropped box.
+    let offered = older;
+    for (;;) {
+      const names = new Set(offered.map(r => r.name));
+      const held = new Set();
+      for (const a of dropped.answers) if (!a.box.every(name => names.has(name))) for (const name of a.by) held.add(name);
+      const next = offered.filter(r => !held.has(r.name));
+      if (next.length === offered.length) return offered;
+      offered = next;
+    }
   }
 
   // Everything the reading gives the page, line by line, as text. A box's top is written as its key
@@ -2470,14 +2546,16 @@
   // every house chosen by every floor chosen (one floor of one house and another of
   // another cannot be chosen at once). A floor's own name, which is one house's (名前の設定), is not on its button.
   // (one frame a house, its floors after its button.)
-  function chip(text, chosen, value, className, onToggle) {
+  // after: what is done again once it is pressed - the search, from its first page, unless told otherwise (未記録一覧's
+  // tables draw themselves again instead: placedRows).
+  const searchAgain = () => { state.limit = PAGE_SIZE; run(); };
+  function chip(text, chosen, value, className, onToggle, after = searchAgain) {
     const l = el("label", [className, chosen.has(value) ? "on" : ""].filter(Boolean).join(" "), text);
     l.addEventListener("click", () => {
       if (chosen.has(value)) chosen.delete(value); else chosen.add(value);
       l.classList.toggle("on");
       if (onToggle) onToggle();
-      state.limit = PAGE_SIZE;
-      run();
+      after();
     });
     return l;
   }
@@ -3030,10 +3108,7 @@
     // A scroll has no base item and no kind: its grade and how many are up beside the name instead. Nor has
     // a locker's row.
     if (!it.book && !it.locker) top.appendChild(el("span", "meta", [it.base ? "元: " + it.base : "元の品名: 未記録", it.kind, it.part].filter(Boolean).join(" ・ ")));
-    const guide = el("button", "guide", "ゲームで案内");
-    guide.title = "ゲームの『家検索』に貼り付ける文字をコピーします";
-    guide.addEventListener("click", e => { e.stopPropagation(); copyGuide(it); });
-    top.appendChild(guide);
+    top.appendChild(guideButton(it));
     const where = el("div", "where");
     path(it.boxRef).forEach((s, i) => {
       if (i) where.append(" ＞ ");
@@ -3092,45 +3167,95 @@
     return el("div", "detail", where + " ・ アイテムの番号 " + it.id);
   }
 
-  // ---- 開きに行くリスト
+  // ---- 未記録一覧
+  // A cell is text, { text, className }, or { node }: an element put in the cell as it is.
   function tableRows(table, heads, rows) {
     const head = el("tr");
     for (const h of heads) head.appendChild(el("th", "", h));
     table.replaceChildren(head);
     for (const cells of rows) {
       const tr = el("tr");
-      for (const c of cells) tr.appendChild(el("td", c.className || "", String(c.text !== undefined ? c.text : c)));
+      for (const c of cells) {
+        if (c.node) { const td = el("td", c.className || ""); td.appendChild(c.node); tr.appendChild(td); continue; }
+        tr.appendChild(el("td", c.className || "", String(c.text !== undefined ? c.text : c)));
+      }
       table.appendChild(tr);
     }
   }
+  // Each of 未記録一覧's tables has a 家と階 of its own beside its heading, made as the search's is (chip): what is chosen is
+  // that table's - not the search's, nor another table's - and stays while the page is open (the 5-second reading and
+  // the tabs leave it; it is not saved; switching the pair lets it go). With several houses the row looked for is hard to
+  // find, and one house can still be wanted floor by floor.
+  const TODO_TABLES = ["todo", "jewels", "books", "mismatch"];
+  const todoPlaces = new Map(TODO_TABLES.map(id => [id, { houses: new Set(), floors: new Set() }]));
+  // rows: the table's rows, each { house (null: not known), floor (0: 階不明) }, in the table's own order. They are put in
+  // the order of the house's number (a house not known last), then of the floor (階不明 last), the table's own order kept
+  // within. The frame is drawn only when the rows are of two houses or more, or of two floors or more (階不明 one of them):
+  // a frame for every table would crowd the tab. A table whose frame is not drawn has nothing chosen: a choice with no
+  // button to let it go would hide rows without a word (a row whose house is not known, under a house chosen). A house
+  // or a floor chosen that is no longer among the rows is let go, as the search's is (drawPlaces). Returns the rows
+  // chosen: every house chosen by every floor chosen, all while none is.
+  function placedRows(id, rows) {
+    const chosen = todoPlaces.get(id);
+    rows.sort((a, b) => ((a.house === null) - (b.house === null)) || (a.house - b.house) ||
+      ((a.floor === 0) - (b.floor === 0)) || (a.floor - b.floor));
+    const houses = [...new Set(rows.map(r => r.house))].filter(h => h !== null);
+    const framed = houses.length >= 2 || new Set(rows.map(r => r.floor)).size >= 2;
+    if (!framed) { chosen.houses.clear(); chosen.floors.clear(); }
+    for (const h of [...chosen.houses]) if (!houses.includes(h)) chosen.houses.delete(h);
+    const inHouses = rows.filter(r => !chosen.houses.size || chosen.houses.has(r.house));
+    const floors = [...new Set(inHouses.map(r => r.floor))].sort((a, b) => ((a === 0) - (b === 0)) || (a - b));
+    for (const n of [...chosen.floors]) if (!floors.includes(n)) chosen.floors.delete(n);
+    const place = $(id + "Places");
+    place.replaceChildren();
+    if (framed) {
+      const frame = el("div", "housebox");
+      const houseRow = el("div", "checks");
+      for (const h of houses) houseRow.appendChild(chip(houseName(h), chosen.houses, h, "craft", null, drawTodo));
+      frame.appendChild(houseRow);
+      if (floors.length) {
+        const floorRow = el("div", "checks");
+        for (const n of floors) floorRow.appendChild(chip(floorWords(n), chosen.floors, n, "", null, drawTodo));
+        frame.appendChild(floorRow);
+      }
+      place.appendChild(frame);
+    }
+    return inHouses.filter(r => !chosen.floors.size || chosen.floors.has(r.floor));
+  }
+  const boxPlace = b => ({ house: b.top.house, floor: b.floor });
   function drawTodo() {
     const todo = [];
     for (const it of items) {
       const n = CPlusHomeParse.containerCount(it);
-      if (n === null || boxById.has(boxKeyOf(it.boxRef.world, it.id))) continue;
-      todo.push({ where: path(it.boxRef).join(" ＞ "), name: it.name, n });
+      // An empty container (0 in it) is left out: opening it would put nothing more in the search.
+      if (n === null || n === 0 || boxById.has(boxKeyOf(it.boxRef.world, it.id))) continue;
+      todo.push({ where: path(it.boxRef).join(" ＞ "), name: it.name, n, it, house: it.house, floor: it.floor });
     }
     todo.sort((a, b) => b.n - a.n || collator.compare(a.where, b.where));
-    tableRows($("todo"), ["入っている場所", "入れ物", "中の個数"], todo.map(r => [r.where, r.name, r.n]));
+    tableRows($("todo"), ["入っている場所", "入れ物", "中の個数", "案内"],
+      placedRows("todo", todo).map(r => [r.where, r.name, r.n, { node: guideButton(r.it) }]));
     // Cabinets the records do not cover to the end (jewelShort), with what the records laid over each
     // other come to, and what the newest of them said on its own.
     const num = n => (n === null ? "-" : n);
     const jewels = boxes.filter(jewelShort)
-      .map(b => ({ where: path(b).join(" ＞ "), j: b.jewel, missing: (b.jewel.items || 0) - (b.jewel.stacked || 0) }));
+      .map(b => Object.assign(boxPlace(b), { where: path(b).join(" ＞ "), j: b.jewel, missing: (b.jewel.items || 0) - (b.jewel.stacked || 0) }));
     jewels.sort((a, b) => b.missing - a.missing || collator.compare(a.where, b.where));
     tableRows($("jewels"), ["入れ物", "記録した件数 / 入れ物の件数", "記録したページ / 全ページ", "最新の記録"],
-      jewels.map(r => [r.where, num(r.j.stacked) + " / " + num(r.j.items), num(r.j.covered) + " / " + num(r.j.pages),
+      placedRows("jewels", jewels).map(r => [r.where, num(r.j.stacked) + " / " + num(r.j.items), num(r.j.covered) + " / " + num(r.j.pages),
         num(r.j.itemsSeen) + " 件・" + num(r.j.pagesSeen) + "/" + num(r.j.pages) + " 頁"]));
     // Scroll books whose records laid over each other do not read every skill they hold, with how far they have
     // got (bookCoverage), how many records were laid over each other, and the skills the newest record read.
-    const books = boxes.filter(bookShort).map(b => ({ where: path(b).join(" ＞ "), b: b.book }));
+    const books = boxes.filter(bookShort).map(b => Object.assign(boxPlace(b), { where: path(b).join(" ＞ "), b: b.book }));
     books.sort((a, b) => b.b.stacked - a.b.stacked || collator.compare(a.where, b.where));
     tableRows($("books"), ["本", "読み込んだ技能 / 全部の技能", "重ねた記録", "最新の記録"],
-      books.map(r => [r.where, bookCoverage(r.b), num(r.b.records), num(r.b.read) + " 技能"]));
+      placedRows("books", books).map(r => [r.where, bookCoverage(r.b), num(r.b.records), num(r.b.read) + " 技能"]));
     // Not a jewel box: its record holds only the pages turned, which the table of jewel boxes above tells.
-    const mismatch = boxes.filter(b => !b.jewel && b.contents !== null && b.contents !== b.direct + b.nested);
+    // It has no order of its own: after the house and the floor, the order of where the box is.
+    const mismatch = boxes.filter(b => !b.jewel && b.contents !== null && b.contents !== b.direct + b.nested)
+      .map(b => Object.assign(boxPlace(b), { where: path(b).join(" ＞ "), b }));
+    mismatch.sort((a, b) => collator.compare(a.where, b.where));
     tableRows($("mismatch"), ["箱", "「内容」の数", "直下＋中の入れ物の内容"],
-      mismatch.map(b => [path(b).join(" ＞ "), b.contents, { text: b.direct + " ＋ " + b.nested + " ＝ " + (b.direct + b.nested), className: "warn" }]));
+      placedRows("mismatch", mismatch).map(({ where, b }) => [where, b.contents, { text: b.direct + " ＋ " + b.nested + " ＝ " + (b.direct + b.nested), className: "warn" }]));
   }
 
   // ---- 名前の設定
@@ -3382,7 +3507,8 @@
   // and everything is built again from the records of that pair alone.
   $("pair").addEventListener("change", e => {
     // A question asked of the pair left ( 整理削除, 記録を消す, この家の記録を消す ) is no question about this one: dropped,
-    // and its bar closed. 箱の一覧's house is another pair's house number, so it is let go as 検索's houses are.
+    // and its bar closed. 箱の一覧's house is another pair's house number, so it is let go as 検索's houses are, and
+    // 未記録一覧's tables' houses and floors too.
     dropQuestions();
     boxView.house = null;
     boxView.focus = null;
@@ -3392,6 +3518,7 @@
     state.limit = PAGE_SIZE;
     state.houses.clear();
     state.floors.clear();
+    for (const p of todoPlaces.values()) { p.houses.clear(); p.floors.clear(); }
     rebuild();
   });
   // Where the records folder is: 変える opens and closes the form, ［決める］ or Enter sends the place.

@@ -1,6 +1,6 @@
 # CPlusHomeViewer（家の記録 検索）
 
-「家の記録」（CPlusHomeRecord）がゲームの中で書いた記録を、PC のブラウザで探すための検索ページです。ゲームの中で記録するモジュール（`CPlusHomeRecord-0.3.zip`）と組で使います。モジュールは CLifeUI に足して使うので、**CLifeUI が必須です。**
+「家の記録」（CPlusHomeRecord）がゲームの中で書いた記録を、PC のブラウザで探すための検索ページです。ゲームの中で記録するモジュール（`CPlusHomeRecord-0.4.zip`）と組で使います。モジュールは CLifeUI に足して使うので、**CLifeUI が必須です。**
 
 **詳しい入れ方と使い方は、このフォルダの `使い方.html` をブラウザで開いてください。**
 

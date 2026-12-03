@@ -10,8 +10,8 @@ Ultima Online Enhanced Client のカスタム UI「CLifeUI」に足して使う�
 
 | zip | 中身 | 置く場所 |
 |---|---|---|
-| `CPlusHomeRecord-0.3.zip` | ゲームの中で記録する部分（モジュール） | CLifeUI の `ClfMods` フォルダの中 |
-| `CPlusHomeViewer-0.3.zip` | 記録を探す検索ページと、その読み出し役（ビューアー） | ゲームのフォルダの外の、好きな場所（ドキュメントなど） |
+| `CPlusHomeRecord-0.4.zip` | ゲームの中で記録する部分（モジュール） | CLifeUI の `ClfMods` フォルダの中 |
+| `CPlusHomeViewer-0.4.zip` | 記録を探す検索ページと、その読み出し役（ビューアー） | ゲームのフォルダの外の、好きな場所（ドキュメントなど） |
 
 記録はモジュールだけで取れます。記録を探すには、ビューアーも入れてください。
 

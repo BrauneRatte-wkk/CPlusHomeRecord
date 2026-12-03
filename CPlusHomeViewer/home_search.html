@@ -201,6 +201,12 @@ window.cplusForm = (function () {
   .stickyconds { position: sticky; top: var(--head); z-index: 4; background: var(--bg); padding: 12px 0 10px; margin-top: -12px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
   .panel h2 { font-size: 14px; margin: 0 0 8px; color: var(--sub); font-weight: 600; }
+  /* 未記録一覧: a table's heading and its own 家と階 on one line, the frame on the right; where the line has no room, the
+     frame goes under the heading (it wraps, never out to the side). */
+  .tablehead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin: 0 0 8px; }
+  .tablehead h2 { margin: 0; }
+  .tableplaces { min-width: 0; max-width: 100%; }
+  .tableplaces:empty { display: none; }
   .builder { display: grid; grid-template-columns: 104px 1fr; gap: 8px 10px; align-items: center; }
   .builder + .builder { margin-top: 8px; }
   .builder .lab { text-align: right; color: var(--sub); font-size: 13px; }
@@ -286,8 +292,11 @@ window.cplusForm = (function () {
      6.35:1 (dark), on --hit-soft 4.92:1 and 5.87:1. */
   .item .lockershort { margin-top: 4px; font-size: 16px; font-weight: 700; color: var(--hit); }
   .alertbar { margin-bottom: 8px; font-size: 16px; font-weight: 700; color: var(--hit); background: var(--hit-soft); border: 2px solid var(--hit); border-radius: 8px; padding: 8px 12px; overflow-wrap: anywhere; }
-  .item .guide { position: absolute; top: 0; right: 0; width: var(--guide-w); white-space: nowrap; background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
-  .item .guide:hover { filter: brightness(1.1); }
+  /* ゲームで案内, on a card and on a row of 未記録一覧's first table: the same colours, the words on one line. Held in the
+     card's top right corner on a card only. */
+  .guide { white-space: nowrap; background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+  .guide:hover { filter: brightness(1.1); }
+  .item .guide { position: absolute; top: 0; right: 0; width: var(--guide-w); }
   .warnbar input[type=text] { margin-top: 6px; }
   .item .twin { color: var(--warn); border: 1px solid var(--warn); border-radius: 6px; padding: 0 6px; font-size: 12px; font-weight: 600; }
   /* An item from an older record of its jewel box, and the page a jewel box's item was seen on: the same
@@ -374,7 +383,7 @@ window.cplusForm = (function () {
 </header>
 <nav class="tabs">
   <button data-tab="search" class="on">検索</button>
-  <button data-tab="todo">開きに行くリスト</button>
+  <button data-tab="todo">未記録一覧</button>
   <button data-tab="names">名前の設定</button>
   <button data-tab="boxes">箱の一覧</button>
 </nav>
@@ -435,22 +444,22 @@ window.cplusForm = (function () {
 
   <section id="tab-todo" hidden>
     <div class="panel">
-      <h2>中身がまだ記録されていない入れ物</h2>
-      <div class="hint">記録した箱の中にある入れ物のうち、まだ開いていない物です。開いて閉じれば記録されます。</div>
+      <div class="tablehead"><h2>中身がまだ記録されていない入れ物</h2><div class="tableplaces" id="todoPlaces"></div></div>
+      <div class="hint">記録した箱の中にある入れ物のうち、まだ開いていない物です。開いて閉じれば記録されます。空の入れ物（中の個数 0）は載せません。</div>
       <div class="tablewrap"><table id="todo"></table></div>
     </div>
     <div class="panel" style="margin-top:16px">
-      <h2>記録しきれていない宝石箱</h2>
+      <div class="tablehead"><h2>記録しきれていない宝石箱</h2><div class="tableplaces" id="jewelsPlaces"></div></div>
       <div class="hint">宝石箱は、開いている間に見えたページの品だけを記録します。ゲームでその宝石箱を開き、ページを全部めくってから閉じると記録し直されます。</div>
       <div class="tablewrap"><table id="jewels"></table></div>
     </div>
     <div class="panel" style="margin-top:16px">
-      <h2>最後まで読み込まれていないスクロールブック</h2>
+      <div class="tablehead"><h2>最後まで読み込まれていないスクロールブック</h2><div class="tableplaces" id="booksPlaces"></div></div>
       <div class="hint">本は、開いている間に開いた技能のページだけを記録します。何回かに分けて開いた分は重ねて数えます。ゲームで本を開き、まだ読んでいない技能のページを開いてください。スクロールを出し入れしたときは、その技能のページを開いて読み込み直してください。</div>
       <div class="tablewrap"><table id="books"></table></div>
     </div>
     <div class="panel" style="margin-top:16px">
-      <h2>要確認（「内容」の数と記録した数が合わない箱）</h2>
+      <div class="tablehead"><h2>要確認（「内容」の数と記録した数が合わない箱）</h2><div class="tableplaces" id="mismatchPlaces"></div></div>
       <div class="hint">本に綴じた証書や、「内容」の行を持たない入れ物があると合わないことがあります。目安です。</div>
       <div class="tablewrap"><table id="mismatch"></table></div>
     </div>

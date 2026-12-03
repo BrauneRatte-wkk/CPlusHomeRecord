@@ -511,13 +511,134 @@ const CPlusHomeParse = (function () {
   // to find every record of a box it shows (home_search.js recordsOfTops), so the two cannot group records differently.
   const recordKey = (world, rec) => (rec.parsed.box.locker ? lockerKey(world, rec.parsed.box) : boxKey(world, rec.parsed.box.id));
 
+  // ---- a bag taken out of its box: its contents are not shown until it is opened again
+  //
+  // A record's parent is the box it stood in when it was opened (CPlusHomeRecord.lua writes what it saw then), and
+  // nothing rewrites it when the bag is moved: a bag opened in the player's backpack is not recorded at all. So a bag
+  // taken out of a chest keeps saying it is in that chest, and the page went on finding its contents there. Only
+  // the other boxes' records can tell it moved, and they are read here. What was seen is not shown half-right: a bag
+  // known to have left is dropped with everything in it - the bags inside it too - until each is opened again.
+  //
+  // A record r of box X with parent P is answered, in its world, by a record q closed no earlier than r was opened:
+  //  (a) a record of P that does not hold X - unless it holds no item at all while P's own line says it holds some
+  //      (the record was written without the window's data, CPlusHomeRecord.lua writeRecord), or
+  //  (b) a record of a box other than P that holds X.
+  // Not asked of: a box on the floor (parent "0"), a Davies' locker (one a house, by no box's number), and a record whose
+  // parent is not a number. The times are "yyyymmdd-hhmmss", compared as text; the same second counts as having left.
+  const openedAt = rec => rec.parsed.box.opened || rec.parsed.box.closed;
+  const placedIn = box => !box.locker && box.parent !== "0" && /^\d+$/.test(box.parent);
+  const byOpened = (a, b) => (openedAt(a) < openedAt(b) ? -1 : openedAt(a) > openedAt(b) ? 1 : 0);
+  // The keys of the boxes to drop. byBox: the records of each box, newest first (combine's).
+  //  - A box is dropped when its newest record (j: for a book and a cabinet too, whose shown record can be an older
+  //    reading) is answered: it has left since it was last opened.
+  //  - It is dropped as well when a box it stands in (followed by the shown records' parents, as the boxes are put
+  //    together) left at or after j was opened, or when that box is dropped. When a box left is the latest time
+  //    any of its records was answered - each record by the answers before the box was next opened (after that, its
+  //    newer record speaks for it), and by that next opening itself when it was in another box by then. Answers to an
+  //    older record from after the box was opened elsewhere say nothing of where it is now.
+  function droppedKeys(byBox, world, keyOfRecord) {
+    const idsOf = new Map();
+    const holding = new Map();
+    for (const recs of byBox.values()) {
+      for (const q of recs) {
+        const ids = new Set(q.parsed.items.map(it => it.id));
+        idsOf.set(q, ids);
+        for (const id of ids) {
+          const key = boxKey(worldOf(world, q), id);
+          if (!holding.has(key)) holding.set(key, []);
+          holding.get(key).push(q);
+        }
+      }
+    }
+    const unread = q => !q.parsed.items.length && q.parsed.box.contents !== null && q.parsed.box.contents >= 1;
+    // The records that answer r, closed from r's opening up to (not at) until (null: no end).
+    function answers(r, until) {
+      const w = worldOf(world, r), box = r.parsed.box, from = openedAt(r);
+      const parentKey = boxKey(w, box.parent);
+      const inTime = q => q.parsed.box.closed >= from && (until === null || q.parsed.box.closed < until);
+      const found = [];
+      for (const q of byBox.get(parentKey) || []) if (inTime(q) && !idsOf.get(q).has(box.id) && !unread(q)) found.push(q);
+      for (const q of holding.get(boxKey(w, box.id)) || []) if (keyOfRecord(q) !== parentKey && inTime(q)) found.push(q);
+      return found;
+    }
+    const left = new Map();
+    const answered = new Set();
+    // The names of the records that answered a box: its newest record (selfBy) and any of its records (leftBy).
+    const selfBy = new Map();
+    const leftBy = new Map();
+    for (const [key, recs] of byBox) {
+      // The next opening is looked for among all the box's records: a bag opened again on the floor (parent "0") was
+      // opened elsewhere too, and its older record's answers end there.
+      const all = recs.slice().sort(byOpened);
+      let last = null;
+      const by = new Set();
+      for (const r of all.filter(rec => placedIn(rec.parsed.box))) {
+        const next = all.find(n => openedAt(n) > openedAt(r)) || null;
+        const found = answers(r, next ? openedAt(next) : null);
+        const times = found.map(q => q.parsed.box.closed);
+        for (const q of found) by.add(q.name);
+        if (next && next.parsed.box.parent !== r.parsed.box.parent) times.push(openedAt(next));
+        for (const t of times) if (last === null || t > last) last = t;
+      }
+      if (last !== null) left.set(key, last);
+      leftBy.set(key, by);
+      const own = placedIn(recs[0].parsed.box) ? answers(recs[0], null) : [];
+      selfBy.set(key, new Set(own.map(q => q.name)));
+      if (own.length) answered.add(key);
+    }
+    const memo = new Map();
+    const walking = new Set();
+    function gone(key) {
+      if (memo.has(key)) return memo.get(key);
+      if (walking.has(key)) return false;
+      walking.add(key);
+      const recs = byBox.get(key);
+      const when = openedAt(recs[0]);
+      let out = answered.has(key);
+      const seen = new Set([key]);
+      let at = chosenOf(recs);
+      while (!out && at.parsed.box.parent !== "0") {
+        const up = boxKey(worldOf(world, at), at.parsed.box.parent);
+        if (!byBox.has(up) || seen.has(up)) break;
+        seen.add(up);
+        out = (left.has(up) && left.get(up) >= when) || gone(up);
+        at = chosenOf(byBox.get(up));
+      }
+      walking.delete(key);
+      memo.set(key, out);
+      return out;
+    }
+    // A dropped box's answers: its own, and those of every box it stands in (whichever of them dropped it). Deleting any
+    // of them can bring it back.
+    const keys = new Set([...byBox.keys()].filter(gone));
+    const by = new Map();
+    for (const key of keys) {
+      const names = new Set(selfBy.get(key));
+      const seen = new Set([key]);
+      let at = chosenOf(byBox.get(key));
+      while (at.parsed.box.parent !== "0") {
+        const up = boxKey(worldOf(world, at), at.parsed.box.parent);
+        if (!byBox.has(up) || seen.has(up)) break;
+        seen.add(up);
+        for (const name of selfBy.get(up)) names.add(name);
+        for (const name of leftBy.get(up)) names.add(name);
+        at = chosenOf(byBox.get(up));
+      }
+      by.set(key, names);
+    }
+    return { keys, by };
+  }
+
   // Puts the readable records together. records: [{ name, mtime, parsed }] with parsed.status "ok".
   //  - A box recorded more than once is read from its newest record only; a jewel box's older records are
   //    laid under it as well (jewelStack), and an item from one of those carries from, and so are a scroll book's
   //    (stackedBook).
   //  - An item in more than one of those records is placed in the newest one (it was moved there).
   //  - A missing base name is taken from another item of the same objectType.
-  // Returns { boxes, items, floors }. Boxes carry top (the box standing on the floor that holds them,
+  //  - A bag known to have left its box since it was last opened is dropped, with the bags in it (droppedKeys): its
+  //    records are not shown and hold no item. The bag itself is still an item of the box it is in now.
+  // Returns { boxes, items, floors, dropped, droppedBy }: dropped is the names of the dropped boxes' shown records, and
+  // droppedBy maps each of them to the names of the records that answered it (droppedKeys). Boxes carry top (the box standing on the floor that holds them,
   // themselves when they stand on the floor), floor, direct (items directly in them) and nested (what
   // the containers among those say they hold); items carry box (its id), house and floor.
   //  - A Davies' locker's records are of one locker a house, whatever their box (lockerKey), and it is read
@@ -530,11 +651,15 @@ const CPlusHomeParse = (function () {
       if (!byBox.has(key)) byBox.set(key, []);
       byBox.get(key).push(rec);
     }
+    for (const recs of byBox.values()) recs.sort((a, b) => (newer(a, b) ? -1 : newer(b, a) ? 1 : 0));
+    const drop = droppedKeys(byBox, world, keyOfRecord);
     const chosen = [];
     const used = [];
-    for (const recs of byBox.values()) {
-      recs.sort((a, b) => (newer(a, b) ? -1 : newer(b, a) ? 1 : 0));
+    const dropped = [];
+    const droppedBy = new Map();
+    for (const [key, recs] of byBox) {
       const shown = chosenOf(recs);
+      if (drop.keys.has(key)) { dropped.push(shown.name); droppedBy.set(shown.name, [...drop.by.get(key)].sort()); continue; }
       chosen.push(shown);
       for (const rec of recs[0].parsed.box.jewel ? jewelStack(recs) : [shown]) used.push(rec);
     }
@@ -615,7 +740,7 @@ const CPlusHomeParse = (function () {
       const seen = [...(jewelPages.get(b.key) || [])];
       b.jewel.covered = seen.filter(p => p >= 1 && (b.jewel.pages === null || p <= b.jewel.pages)).length;
     }
-    return { boxes, items, floors };
+    return { boxes, items, floors, dropped, droppedBy };
   }
 
   return { parseRecord, combine, newer, lockerComplete, lockerChosen, chosenOf, baseNameTid, cleanText,
